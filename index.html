@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Painel HFB — Internação → Cirurgia (tempo médio)</title>
+
+  <!-- Tailwind (CDN) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+  <!-- FileSaver (CSV export) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+
+  <style>
+    :root{
+      --verde-1: #0ea5a4;
+      --verde-2: #059669;
+      --azul-1: #0ea5ff;
+      --azul-2: #0369a1;
+      --card-bg: #ffffff;
+      --muted: #6b7280;
+    }
+    body { background: linear-gradient(180deg,#f8fafc 0,#eef2ff 100%); }
+    .card { background: var(--card-bg); border-radius: 0.75rem; box-shadow: 0 8px 26px rgba(2,6,23,0.06); }
+    .small { font-size: .85rem; color: var(--muted); }
+    /* keep charts responsive inside cards */
+    .chart-wrap { width:100%; height:280px; }
+  </style>
+</head>
+<body class="min-h-screen font-sans text-slate-800 p-6">
+  <div class="max-w-7xl mx-auto">
+    <header class="mb-4">
+      <h1 class="text-2xl font-bold">Painel HFB — Tempo entre internação e cirurgia</h1>
+      <p class="text-sm small">Análise de tempo (dias) entre DATA INTERNACAO → DATA CIRURGIA. JSONs: <code>internacao.json</code> e <code>cirurgia.json</code> (mesma pasta).</p>
+    </header>
+
+    <!-- TOP FILTERS -->
+    <section class="card p-4 mb-6">
+      <form id="filtersForm" class="grid grid-cols-12 gap-4 items-end">
+        <!-- date range -->
+        <div class="col-span-12 md:col-span-3">
+          <label class="block small mb-1">Data inicial</label>
+          <input id="dateFrom" type="date" class="w-full p-2 border rounded"/>
+        </div>
+        <div class="col-span-12 md:col-span-3">
+          <label class="block small mb-1">Data final</label>
+          <input id="dateTo" type="date" class="w-full p-2 border rounded"/>
+        </div>
+
+        <!-- month -->
+        <div class="col-span-12 md:col-span-2">
+          <label class="block small mb-1">Mês (YYYY-MM)</label>
+          <input id="month" type="month" class="w-full p-2 border rounded"/>
+        </div>
+
+        <!-- clinic -->
+        <div class="col-span-12 md:col-span-2">
+          <label class="block small mb-1">Clínica</label>
+          <select id="clinicaFilter" class="w-full p-2 border rounded">
+            <option value="">Todas</option>
+          </select>
+        </div>
+
+        <!-- procedure -->
+        <div class="col-span-12 md:col-span-4">
+          <label class="block small mb-1">Procedimento (busca)</label>
+          <input id="procFilter" type="text" placeholder="texto contido no procedimento" class="w-full p-2 border rounded"/>
+        </div>
+
+        <!-- name & prontuario -->
+        <div class="col-span-12 md:col-span-3">
+          <label class="block small mb-1">Nome do paciente (busca)</label>
+          <input id="nomeFilter" type="text" placeholder="nome ou parte do nome" class="w-full p-2 border rounded"/>
+        </div>
+        <div class="col-span-12 md:col-span-2">
+          <label class="block small mb-1">Prontuário</label>
+          <input id="prontFilter" type="text" placeholder="nº" class="w-full p-2 border rounded"/>
+        </div>
+
+        <!-- evolution selector -->
+        <div class="col-span-12 md:col-span-3">
+          <label class="block small mb-1">Evolução por</label>
+          <select id="evolType" class="w-full p-2 border rounded">
+            <option value="clinica">Clínica</option>
+            <option value="procedimento">Tipo de procedimento</option>
+          </select>
+        </div>
+
+        <!-- actions -->
+        <div class="col-span-12 md:col-span-4 flex gap-2">
+          <button id="applyFilters" type="button" class="px-4 py-2 rounded text-white" style="background:linear-gradient(90deg,var(--verde-1),var(--azul-1))">Aplicar filtros</button>
+          <button id="resetFilters" type="button" class="px-4 py-2 rounded border">Reset</button>
+          <button id="exportCsv" type="button" class="px-4 py-2 rounded text-white" style="background:var(--azul-2)">Exportar CSV</button>
+        </div>
+
+        <!-- quick stats -->
+        <div class="col-span-12 md:col-span-5 flex gap-4 justify-end">
+          <div class="p-3 card text-center w-1/3">
+            <div class="small">Tempo médio (dias)</div>
+            <div id="cardAvg" class="text-xl font-semibold">—</div>
+          </div>
+          <div class="p-3 card text-center w-1/3">
+            <div class="small">Mediana (dias)</div>
+            <div id="cardMedian" class="text-xl font-semibold">—</div>
+          </div>
+          <div class="p-3 card text-center w-1/3">
+            <div class="small">Casos</div>
+            <div id="cardCount" class="text-xl font-semibold">—</div>
+          </div>
+        </div>
+      </form>
+    </section>
+
+    <!-- CHARTS ROW -->
+    <section class="grid grid-cols-12 gap-4 mb-6">
+      <!-- Evolution (line) -->
+      <div class="col-span-12 lg:col-span-7 card p-4">
+        <h3 class="font-semibold mb-3">Evolução — média de dias por mês (<span id="evolTitle">Clínica</span>)</h3>
+        <div class="chart-wrap">
+          <canvas id="evolChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Rankings -->
+      <div class="col-span-12 lg:col-span-5 space-y-4">
+        <div class="card p-4">
+          <h3 class="font-semibold mb-3">Ranking — clínicas com maior tempo médio</h3>
+          <div class="chart-wrap">
+            <canvas id="rankClinica"></canvas>
+          </div>
+        </div>
+
+        <div class="card p-4">
+          <h3 class="font-semibold mb-3">Ranking — procedimentos com maior tempo médio</h3>
+          <div class="chart-wrap">
+            <canvas id="rankProc"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECONDARY CHARTS -->
+    <section class="grid grid-cols-12 gap-4 mb-6">
+      <div class="col-span-12 lg:col-span-6 card p-4">
+        <h3 class="font-semibold mb-3">Distribuição — buckets de dias</h3>
+        <div class="chart-wrap">
+          <canvas id="histChart"></canvas>
+        </div>
+      </div>
+
+      <div class="col-span-12 lg:col-span-6 card p-4">
+        <h3 class="font-semibold mb-3">Resumo estatístico</h3>
+        <div class="grid grid-cols-2 gap-4">
+          <div class="p-3 card">
+            <div class="small">Desvio-padrão (dias)</div>
+            <div id="cardStd" class="text-lg font-semibold">—</div>
+          </div>
+          <div class="p-3 card">
+            <div class="small">Máximo (dias)</div>
+            <div id="cardMax" class="text-lg font-semibold">—</div>
+          </div>
+          <div class="p-3 card">
+            <div class="small">Mínimo (dias)</div>
+            <div id="cardMin" class="text-lg font-semibold">—</div>
+          </div>
+          <div class="p-3 card">
+            <div class="small">Q1 / Q3 (dias)</div>
+            <div id="cardQ" class="text-lg font-semibold">—</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PATIENT TABLE (full width, bottom) -->
+    <section class="card p-4">
+      <h3 class="font-semibold mb-3">Tabela de pacientes (lista completa filtrada)</h3>
+      <div class="overflow-x-auto">
+        <table id="patientsTable" class="min-w-full text-sm">
+          <thead class="bg-slate-50">
+            <tr>
+              <th class="p-2 text-left small">Prontuário</th>
+              <th class="p-2 text-left small">Nome</th>
+              <th class="p-2 text-left small">Clínica</th>
+              <th class="p-2 text-left small">Data internação</th>
+              <th class="p-2 text-left small">Data cirurgia</th>
+              <th class="p-2 text-left small">Procedimento</th>
+              <th class="p-2 text-left small">Dias internados (intern→cirurgia)</th>
+            </tr>
+          </thead>
+          <tbody id="patientsTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+  </div>
+
+<script>
+/* Painel HFB — Versão final com filtros no topo e tabela inferior */
+(async function(){
+  // Nomes dos arquivos — devem estar na mesma pasta do index.html
+  const PATH_INTERN = 'internacao.json';
+  const PATH_CIR = 'cirurgia.json';
+
+  // --- utilidades de data/parsing ---
+  function parseDateFlexible(s){
+    if(!s) return null;
+    s = String(s).trim();
+    if(!s) return null;
+    // dd/mm/yyyy or dd/mm/yyyy hh:mm
+    const dmy = /^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2}))?/;
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):?(\d{2})?)?/;
+    let m;
+    if(m = s.match(dmy)){
+      const [,dd,mm,yyyy,hh='00',min='00'] = m;
+      return new Date(`${yyyy}-${mm}-${dd}T${hh.padStart(2,'0')}:${min.padStart(2,'0')}:00`);
+    } else if(m = s.match(ymd)){
+      const [,yyyy,mm,dd,hh='00',min='00'] = m;
+      return new Date(`${yyyy}-${mm}-${dd}T${hh.padStart(2,'0')}:${min.padStart(2,'0')}:00`);
+    } else {
+      const d = new Date(s);
+      return isNaN(d.getTime()) ? null : d;
+    }
+  }
+
+  // fetch local JSONs
+  async function loadJSON(path){
+    const res = await fetch(path);
+    if(!res.ok) throw new Error('Falha ao carregar ' + path + ' — verifique caminho/servidor.');
+    return res.json();
+  }
+
+  // load
+  let internRaw = [], cirRaw = [];
+  try {
+    internRaw = await loadJSON(PATH_INTERN);
+    cirRaw = await loadJSON(PATH_CIR);
+  } catch(e){
+    alert('Erro ao carregar JSONs: ' + e.message + '\\n\\nExecute em servidor local se necessário (ex: python -m http.server).');
+    console.error(e);
+    return;
+  }
+
+  // --- normalização de campos (tolerância a nomes diferentes) ---
+  const internacoes = internRaw.map(r => ({
+    prontuario: Number(r.PRONTUARIO ?? r.Prontuario ?? r.prontuario),
+    paciente: r['NOME DO PACIENTE'] ?? r.NOME ?? r.Paciente ?? '',
+    clinica: (r['CLINICA'] ?? r.Clinica ?? r.clinica ?? '').toString().trim(),
+    data_internacao_raw: r['DATA INTERNACAO'] ?? r.Data ?? r.DATA ?? r['Data Internacao'] ?? null,
+    data_internacao: parseDateFlexible(r['DATA INTERNACAO'] ?? r.Data ?? r.DATA ?? r['Data Internacao'] ?? null)
+  })).filter(x => x.prontuario && x.data_internacao);
+
+  // index interno por prontuario (array ordenado por data asc)
+  const internByPront = new Map();
+  for(const it of internacoes){
+    const arr = internByPront.get(it.prontuario) || [];
+    arr.push(it);
+    internByPront.set(it.prontuario, arr);
+  }
+  for(const [k,arr] of internByPront) arr.sort((a,b)=>a.data_internacao - b.data_internacao);
+
+  const cirurgias = cirRaw.map(r => ({
+    prontuario: Number(r.Prontuario ?? r.PRONTUARIO ?? r.prontuario),
+    paciente: r['Paciente'] ?? r.Paciente ?? r.NOME ?? '',
+    procedimentos_raw: r['Procedimentos'] ?? r.Procedimentos ?? r.PROCEDIMENTO ?? '',
+    data_cirurgia_raw: r['Inicio da Cirurgia'] ?? r['Data cirurgia'] ?? r['Data Cirurgia'] ?? r.DATA ?? null,
+    data_cirurgia: parseDateFlexible(r['Inicio da Cirurgia'] ?? r['Data cirurgia'] ?? r['Data Cirurgia'] ?? r.DATA ?? null)
+  })).filter(x => x.prontuario && x.data_cirurgia);
+
+  // assoc.: encontra última internação com data <= data da cirurgia
+  function findInternacaoForSurgery(pront, surgeryDate){
+    const arr = internByPront.get(pront);
+    if(!arr) return null;
+    for(let i = arr.length-1; i>=0; i--){
+      if(arr[i].data_internacao <= surgeryDate) return arr[i];
+    }
+    return null;
+  }
+
+  // cria pares e calcula dias (internacao -> cirurgia)
+  function computePairs(){
+    const pairs = [];
+    for(const c of cirurgias){
+      const intern = findInternacaoForSurgery(c.prontuario, c.data_cirurgia);
+      if(!intern) continue;
+      const diffMs = c.data_cirurgia - intern.data_internacao;
+      if(diffMs < 0) continue;
+      const diffDays = diffMs / (1000*60*60*24);
+      pairs.push({
+        prontuario: c.prontuario,
+        paciente: c.paciente || intern.paciente,
+        clinica: intern.clinica || '',
+        procedimento: (c.procedimentos_raw || '').toString().trim(),
+        data_internacao: intern.data_internacao,
+        data_cirurgia: c.data_cirurgia,
+        dias: diffDays
+      });
+    }
+    return pairs;
+  }
+
+  // --- estatísticas ---
+  function mean(arr){ return arr.reduce((s,v)=>s+v,0)/(arr.length||0); }
+  function median(arr){
+    if(!arr.length) return 0;
+    const a = [...arr].sort((x,y)=>x-y);
+    const m = Math.floor(a.length/2);
+    return a.length%2 ? a[m] : (a[m-1]+a[m])/2;
+  }
+  function stddev(arr){
+    if(!arr.length) return 0;
+    const m = mean(arr);
+    return Math.sqrt(arr.reduce((s,x)=>s+Math.pow(x-m,2),0)/arr.length);
+  }
+  function quantiles(arr){
+    if(!arr.length) return [0,0];
+    const a = [...arr].sort((x,y)=>x-y);
+    const q = (p) => {
+      const idx = (a.length - 1) * p;
+      const lo = Math.floor(idx), hi = Math.ceil(idx);
+      if(lo === hi) return a[lo];
+      return a[lo] + (a[hi]-a[lo]) * (idx - lo);
+    };
+    return [q(0.25), q(0.75)];
+  }
+  function minMax(arr){ return [Math.min(...arr), Math.max(...arr)]; }
+
+  // --- state ---
+  let pairsAll = computePairs();
+  let pairsFiltered = pairsAll.slice();
+
+  // populate clinica filter from internações (únicos)
+  const clinicas = [...new Set(internacoes.map(i=>i.clinica).filter(Boolean))].sort();
+  const selClin = document.getElementById('clinicaFilter');
+  clinicas.forEach(c => {
+    const opt = document.createElement('option'); opt.value = c; opt.textContent = c; selClin.appendChild(opt);
+  });
+
+  // chart instances
+  let evolChart = null, rankClinChart = null, rankProcChart = null, histChart = null;
+
+  // render cards / stats
+  function renderSummary(list){
+    const arr = list.map(x=>x.dias);
+    document.getElementById('cardAvg').textContent = list.length ? mean(arr).toFixed(2) : '—';
+    document.getElementById('cardMedian').textContent = list.length ? median(arr).toFixed(2) : '—';
+    document.getElementById('cardCount').textContent = list.length;
+    document.getElementById('cardStd').textContent = list.length ? stddev(arr).toFixed(2) : '—';
+    if(list.length){
+      const [mi, ma] = minMax(arr);
+      document.getElementById('cardMin').textContent = mi.toFixed(2);
+      document.getElementById('cardMax').textContent = ma.toFixed(2);
+      const [q1,q3] = quantiles(arr);
+      document.getElementById('cardQ').textContent = q1.toFixed(2) + ' / ' + q3.toFixed(2);
+    } else {
+      document.getElementById('cardMin').textContent = '—';
+      document.getElementById('cardMax').textContent = '—';
+      document.getElementById('cardQ').textContent = '—';
+    }
+  }
+
+  // table render (bottom)
+  function renderTable(list){
+    const tbody = document.getElementById('patientsTbody');
+    tbody.innerHTML = '';
+    // ordenar por data cirurgia descendente
+    const arr = list.slice().sort((a,b)=>b.data_cirurgia - a.data_cirurgia);
+    for(const p of arr){
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td class="p-2 border-b">${p.prontuario}</td>
+        <td class="p-2 border-b">${escapeHtml(p.paciente)}</td>
+        <td class="p-2 border-b">${escapeHtml(p.clinica)}</td>
+        <td class="p-2 border-b">${p.data_internacao.toLocaleString()}</td>
+        <td class="p-2 border-b">${p.data_cirurgia.toLocaleString()}</td>
+        <td class="p-2 border-b">${escapeHtml(p.procedimento)}</td>
+        <td class="p-2 border-b">${p.dias.toFixed(2)}</td>
+      `;
+      tbody.appendChild(tr);
+    }
+  }
+
+  // escape simples
+  function escapeHtml(s){ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  // evolution chart — média por mês por categoria (clinica ou procedimento)
+  function renderEvol(list, by='clinica'){
+    // group by month and category
+    const map = new Map(); // key -> {cat -> [dias]}
+    for(const p of list){
+      const monthKey = `${p.data_cirurgia.getFullYear()}-${String(p.data_cirurgia.getMonth()+1).padStart(2,'0')}`;
+      if(!map.has(monthKey)) map.set(monthKey, new Map());
+      const m = map.get(monthKey);
+      const cat = (by === 'clinica') ? (p.clinica || '—') : (p.procedimento || '—');
+      const arr = m.get(cat) || []; arr.push(p.dias); m.set(cat, arr);
+    }
+    const months = [...map.keys()].sort();
+    // find top N categories to display (e.g., top 6 by overall sample size)
+    const catCounts = new Map();
+    for(const p of list){
+      const cat = (by === 'clinica') ? (p.clinica || '—') : (p.procedimento || '—');
+      catCounts.set(cat, (catCounts.get(cat)||0)+1);
+    }
+    const topCats = [...catCounts.entries()].sort((a,b)=>b[1]-a[1]).slice(0,6).map(x=>x[0]);
+    // dataset per cat
+    const datasets = topCats.map((cat, idx) => {
+      const data = months.map(mk => {
+        const m = map.get(mk);
+        if(!m) return null;
+        const arr = m.get(cat) || [];
+        return arr.length ? mean(arr) : null;
+      });
+      const color = colorPalette(idx);
+      return {
+        label: cat,
+        data,
+        spanGaps: true,
+        borderColor: color.border,
+        backgroundColor: color.bg,
+        tension: 0.25,
+        pointRadius: 4
+      };
+    });
+    // build chart
+    const ctx = document.getElementById('evolChart').getContext('2d');
+    if(evolChart) evolChart.destroy();
+    evolChart = new Chart(ctx, {
+      type:'line',
+      data:{ labels: months, datasets },
+      options:{
+        responsive:true,
+        interaction:{mode:'nearest',axis:'x',intersect:false},
+        plugins: { tooltip:{ callbacks: { label: ctx => `${ctx.dataset.label}: ${ctx.formattedValue} dias` } } },
+        scales:{ y:{ beginAtZero:true, title:{display:true, text:'dias (média)' } } }
+      }
+    });
+    document.getElementById('evolTitle').textContent = (by==='clinica') ? 'Clínica' : 'Tipo de procedimento';
+  }
+
+  // ranking chart by average days for clinics or procedures
+  function renderRank(list, by='clinica', canvasId='rankClinica', topN=10){
+    // aggregate avg dias per category
+    const agg = new Map();
+    for(const p of list){
+      const cat = (by==='clinica') ? (p.clinica || '—') : (p.procedimento || '—');
+      const arr = agg.get(cat) || []; arr.push(p.dias); agg.set(cat, arr);
+    }
+    const rows = [...agg.entries()].map(([cat, arr]) => ({cat, avg: mean(arr), count: arr.length})).sort((a,b)=>b.avg - a.avg);
+    const top = rows.slice(0, topN).reverse(); // reverse to show ascending in horizontal bar
+    const labels = top.map(r => `${r.cat} (${r.count})`);
+    const data = top.map(r => r.avg);
+    const ctx = document.getElementById(canvasId).getContext('2d');
+    // destroy previous
+    if(canvasId==='rankClinica' && rankClinChart) rankClinChart.destroy();
+    if(canvasId==='rankProc' && rankProcChart) rankProcChart.destroy();
+    const cfg = {
+      type: 'bar',
+      data: { labels, datasets: [{ label: 'Média (dias)', data, backgroundColor: 'rgba(6,182,212,0.85)' }] },
+      options: { indexAxis: 'y', responsive:true, scales:{ x:{ beginAtZero:true } } }
+    };
+    if(canvasId==='rankClinica') rankClinChart = new Chart(ctx, cfg);
+    else rankProcChart = new Chart(ctx, cfg);
+  }
+
+  // histogram / buckets
+  function renderHist(list){
+    const buckets = [0,1,3,7,15,30,Infinity];
+    const labels = ['0-1','1-3','3-7','7-15','15-30','30+'];
+    const counts = labels.map(()=>0);
+    for(const p of list){
+      const v = p.dias;
+      for(let i=0;i<buckets.length-1;i++){
+        if(v >= buckets[i] && v < buckets[i+1]){ counts[i]++; break; }
+      }
+    }
+    const ctx = document.getElementById('histChart').getContext('2d');
+    if(histChart) histChart.destroy();
+    histChart = new Chart(ctx, {
+      type:'bar',
+      data:{ labels, datasets:[{ label:'Casos', data:counts, backgroundColor:'rgba(3,105,161,0.85)' }] },
+      options:{ responsive:true, scales:{ y:{ beginAtZero:true } } }
+    });
+  }
+
+  // --- helpers ---
+  function colorPalette(i){
+    // retorna cores coerentes (verde/azul)
+    const palette = [
+      { border: '#0369a1', bg: 'rgba(3,105,161,0.12)' },
+      { border: '#0ea5a4', bg: 'rgba(14,165,164,0.12)' },
+      { border: '#0ea5ff', bg: 'rgba(14,165,255,0.12)' },
+      { border: '#059669', bg: 'rgba(5,150,105,0.12)' },
+      { border: '#024873', bg: 'rgba(2,72,115,0.12)' },
+      { border: '#0b7285', bg: 'rgba(11,114,133,0.12)' }
+    ];
+    return palette[i % palette.length];
+  }
+
+  // --- filter pipeline ---
+  function applyFilters(){
+    const df = document.getElementById('dateFrom').value;
+    const dt = document.getElementById('dateTo').value;
+    const month = document.getElementById('month').value; // 'YYYY-MM'
+    const clinica = document.getElementById('clinicaFilter').value;
+    const proc = document.getElementById('procFilter').value.trim().toLowerCase();
+    const nome = document.getElementById('nomeFilter').value.trim().toLowerCase();
+    const pront = document.getElementById('prontFilter').value.trim();
+    const evolBy = document.getElementById('evolType').value;
+
+    pairsFiltered = pairsAll.filter(p => {
+      if(df){
+        const dfrom = new Date(df); dfrom.setHours(0,0,0,0);
+        if(p.data_cirurgia < dfrom) return false;
+      }
+      if(dt){
+        const dto = new Date(dt); dto.setHours(23,59,59,999);
+        if(p.data_cirurgia > dto) return false;
+      }
+      if(month){
+        const [y,m] = month.split('-').map(Number);
+        if(p.data_cirurgia.getFullYear() !== y || (p.data_cirurgia.getMonth()+1) !== m) return false;
+      }
+      if(clinica && p.clinica !== clinica) return false;
+      if(proc && !String(p.procedimento).toLowerCase().includes(proc)) return false;
+      if(nome && !String(p.paciente).toLowerCase().includes(nome)) return false;
+      if(pront && String(p.prontuario).indexOf(pront) === -1) return false;
+      return true;
+    });
+
+    // render pipeline
+    renderSummary(pairsFiltered);
+    renderTable(pairsFiltered);
+    renderEvol(pairsFiltered, evolBy);
+    renderRank(pairsFiltered, 'clinica', 'rankClinica');
+    renderRank(pairsFiltered, 'procedimento', 'rankProc');
+    renderHist(pairsFiltered);
+  }
+
+  // export CSV of filtered results
+  function exportCsv(){
+    const header = ['prontuario','paciente','clinica','data_internacao','data_cirurgia','procedimento','dias'].join(',');
+    const rows = pairsFiltered.map(p => [
+      p.prontuario,
+      `"${(p.paciente||'').replace(/"/g,'""')}"`,
+      `"${(p.clinica||'').replace(/"/g,'""')}"`,
+      p.data_internacao.toISOString(),
+      p.data_cirurgia.toISOString(),
+      `"${(p.procedimento||'').replace(/"/g,'""')}"`,
+      p.dias.toFixed(2)
+    ].join(','));
+    const csv = [header, ...rows].join('\\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    saveAs(blob, 'hfb_relatorio_internacao_cirurgia.csv');
+  }
+
+  // attach handlers
+  document.getElementById('applyFilters').addEventListener('click', applyFilters);
+  document.getElementById('resetFilters').addEventListener('click', () => {
+    ['dateFrom','dateTo','month','clinicaFilter','procFilter','nomeFilter','prontFilter'].forEach(id => document.getElementById(id).value = '');
+    pairsFiltered = pairsAll.slice();
+    renderSummary(pairsFiltered);
+    renderTable(pairsFiltered);
+    renderEvol(pairsFiltered, document.getElementById('evolType').value);
+    renderRank(pairsFiltered, 'clinica','rankClinica');
+    renderRank(pairsFiltered, 'procedimento','rankProc');
+    renderHist(pairsFiltered);
+  });
+  document.getElementById('exportCsv').addEventListener('click', exportCsv);
+  document.getElementById('evolType').addEventListener('change', () => renderEvol(pairsFiltered, document.getElementById('evolType').value));
+
+  // --- inicialização ---
+  function init(){
+    pairsAll = computePairs();
+    pairsFiltered = pairsAll.slice();
+    renderSummary(pairsFiltered);
+    renderTable(pairsFiltered);
+    renderEvol(pairsFiltered, document.getElementById('evolType').value);
+    renderRank(pairsFiltered, 'clinica','rankClinica');
+    renderRank(pairsFiltered, 'procedimento','rankProc');
+    renderHist(pairsFiltered);
+  }
+
+  init();
+
+})(); // end IIFE
+</script>
+</body>
+</html>
